@@ -6,6 +6,55 @@ If you're helping someone, ask which version they have first.
 Versioning: **MAJOR** changes what gets written into the DLL, **MINOR** adds
 features or usability changes, **PATCH** is fixes only.
 
+## 7.0.1 — 2026-12-12
+
+Fixes items on PlugY's shared pages moving to the first page. Put something on
+PlugY page 2, open a PD2 category (Gems, Runes, …), close the stash and leave the
+game: in the next game those items were on page 1. PlugY owns pages 1–10; PD2's
+categories are pages 11–17. Switching to a category makes PD2 save PlugY's current
+page as its own page 1. Leaving the stash on a category never switched back, so
+PlugY no longer saved that page and PD2 saved it in `shared.stash` instead.
+
+### Fixed
+- **Closing the stash on a PD2 category returns to the Stash category first.** The
+  patch now redirects the call PD2 puts around D2's stash open/close function. With
+  PlugY and a category selected, it switches PD2's page back to 1 **before** D2's
+  function runs. That restores PlugY's page to the live stash first, so the close
+  function saves it on its own page and PD2 does not copy it into its own page 1.
+  Opening the stash again shows the Stash category (PlugY's page buttons), not the
+  category left open before.
+- **7.0.0 test build:** it did the same switch *after* D2's stash function. In game
+  that was too late: after `page 2 → Gems → close → save & exit` the next character
+  load closed to the desktop and PlugY page 2 came back empty. The save was restored
+  from the backup and the switch moved before the call. 7.0.0 was never released.
+
+### Changed
+- New signature 10 and a new injected gate; the hook table is unchanged (the gate
+  is a direct call redirect, like the file switch). Season 13 still produces
+  byte-identical output to 3.1.0–6.2.0. A Season 14 DLL patched by 6.0.x or the
+  7.0.0 test build is upgraded from `ProjectDiablo.dll.stock-backup`.
+
+### Checked
+- Fresh patch, re-run (`ALREADY PATCHED`), restore (file matches the stock DLL),
+  and upgrade from 6.0.1 and from the 7.0.0 test build (result matches a fresh
+  7.0.1 patch) on the Season 14 Patch #2 maint2 build in
+  `E:\D2\Diablo 2\ProjectD2`.
+- Fresh patch and re-run on the Season 14 builds `37D7CC4C`, `743353FC` and
+  `81896301`.
+- Season 13 (`538A77B7`) output is byte-identical to 6.2.0's.
+- The injected gate was disassembled in the patched DLL and its branches followed
+  by hand.
+- **In game** on the Season 14 Patch #2 maint2 build (D:\D2\Diablo 2\ProjectD2):
+  page 2 -> Gems -> close stash -> save & exit -> new game. Page 2 stayed on
+  page 2 and the new game loaded normally. (The 7.0.0 test build, by contrast,
+  corrupted the save and the next character load closed to the desktop.)
+
+## 7.0.0 — 2026-12-12 (withdrawn test build)
+
+First attempt at the same fix. It ran the page switch after D2's stash function
+instead of before it; in game that corrupted the save (the next character load
+closed to the desktop) and lost PlugY page 2. Replaced by 7.0.1 before release.
+
 ## 6.2.0 — 2026-11-12
 
 The patch and the launcher are unchanged apart from their version number. What's

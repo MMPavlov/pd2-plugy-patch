@@ -1,5 +1,5 @@
 <#
-    Patch-PD2-PlugY.ps1   v6.0.1   (version-independent)
+    Patch-PD2-PlugY.ps1   v7.0.1   (version-independent)
 
     Restores Project Diablo 2's augmented item descriptions (green [min - max]
     stat ranges, Max Sockets, Base Speed, upgrade recipe) when launching through
@@ -35,7 +35,7 @@ param([string]$Path, [switch]$Restore, [switch]$NoPause)
 
 $ErrorActionPreference = "Stop"
 
-$VERSION = "6.2.0"   # bump on every change - see CHANGELOG.md
+$VERSION = "7.0.1"   # bump on every change - see CHANGELOG.md
 
 # Keep the window open at the end so the result can actually be read.
 # (Right-click > "Run with PowerShell" otherwise closes it instantly.)
@@ -437,6 +437,18 @@ function Test-Materials([byte[]]$a, $p, $tt) {
     $o = RvaToOff $p ($to[0] - $p.ImageBase)
     $o -ge 0 -and $a[$o] -eq 0xE8 -and (U32 $a ($o + 1)) -eq 0 -and $a[$o + 5] -eq 0x58
 }
+# is the stash-close restore installed: does the wrapper's call point at a gate
+# (which starts with pushad) instead of at the original stash function?
+function Test-StashRestore([byte[]]$a, $p) {
+    $w = FindSig $a @(0xFF,0x74,0x24,0x08, 0xFF,0x74,0x24,0x08, 0x56,0x53, 0xE8,-1,-1,-1,-1, 0xC2,0x08,0x00)
+    $e = FindSig $a @(0x55,0x8B,0xEC,0x53,0x8B,0x5D,0x14,0x56,0x8B,0x75,0x0C,0x57,0x8B,0x7D,0x08,0x85,0xF6)
+    if ($w -lt 0 -or $e -lt 0) { return $false }
+    $call = $w + 10
+    $target = (OffToVa $p $call) + 5 + [BitConverter]::ToInt32($a, $call + 1)
+    $o = RvaToOff $p ($target - $p.ImageBase)
+    if ($o -lt 0) { return $false }
+    $target -ne (OffToVa $p $e) -and $a[$o] -eq 0x60
+}
 function Test-HookSet([byte[]]$a, $tt) {
     if ($tt.PD2PanelIndex -lt $S13_PANEL) { return $false }
     for ($i = 0; $i -lt $S13_PANEL; $i++) {
@@ -523,6 +535,7 @@ if ($t.Patched) {
     if ($isV3 -and $t.PanelIndex -eq (Get-Keep $b $t) -and (Test-HidesMouse $b $pe $t.Handler) -eq $s14 -and
         (Test-Gate $b $t 1 $CLICK_CALL) -eq $s14 -and (Test-Gate $b $t 2 $DRAW_CALL) -eq $s14 -and
         (Test-Handlers $b $t) -eq $s14 -and (Test-Materials $b $pe $t) -eq $s14 -and
+        (Test-StashRestore $b $pe) -eq $s14 -and
         [bool]((Find-TabsDraw $b $pe) | Where-Object { $_.Patched }) -eq $s14) {
         Write-Host ""
         Write-Host "  ============================================" -ForegroundColor Green
@@ -617,7 +630,8 @@ if ($gateStash) {
         $b[$io + 7] -ne 0x0F -or $b[$io + 8] -ne 0x96 -or $b[$io + 9] -ne 0xC0 -or $b[$io + 10] -ne 0xC3) {
         Fail "signature 5 (PD2's stash category check) not found in ProjectDiablo.dll."
     }
-    Ok ("stash category    0x{0:X8} (PD2's Stash-tab check)" -f $isStashVa)
+    $tabVa = [int64](U32 $b ($io + 2))       # the tab/page number it reads (0-9 pages, 10+ categories)
+    Ok ("stash category    0x{0:X8} (PD2's Stash-tab check, tab {1})" -f $isStashVa, $tabVa)
 
     # 9. ...and the stash's mouse-down handler in D2Client, around PlugY's button check:
     #      mov eax,ebx / call <hit test> / test eax,eax / je +13h / ...
@@ -692,6 +706,29 @@ if ($gateStash) {
     $tabs = Find-TabsDraw $b $pe
     if (-not $tabs -or $tabs.Patched) { Fail "signature 9 (PD2's stash page tabs) not found in ProjectDiablo.dll." }
     Ok ("stash page tabs   0x{0:X8} (PD2's P, I-IX along the top of the stash)" -f (OffToVa $pe $tabs.Site))
+
+    # 15. ...and the wrapper PD2 puts around D2's stash open/close function (it saves
+    #     PD2's current page before it and loads it back after), plus the page switch
+    #     the categories use. If the player leaves the stash while a category is
+    #     selected, the current page must be put back first: otherwise PD2 packs
+    #     PlugY's page into its own page 0, PlugY no longer saves those items, and
+    #     they show up on the first PlugY page in the next game.
+    $stashEvtSig = @(0x55,0x8B,0xEC,0x53,0x8B,0x5D,0x14,0x56,0x8B,0x75,0x0C,0x57,0x8B,0x7D,0x08,0x85,0xF6)
+    $stashEvt = FindSig $b $stashEvtSig
+    $stashWrapSig = @(0xFF,0x74,0x24,0x08, 0xFF,0x74,0x24,0x08, 0x56,0x53, 0xE8,-1,-1,-1,-1, 0xC2,0x08,0x00)
+    $stashWrap = FindSig $b $stashWrapSig
+    $pageSwitchSig = @(0x55,0x8B,0xEC,0x83,0xEC,0x08,0x56,0x8B,0xF1,0x85,0xF6,0x0F,0x84,-1,-1,-1,-1,0x8B,0x4E,0x14,0x85,0xC9)
+    $pageSwitch = FindSig $b $pageSwitchSig
+    if ($stashEvt -lt 0 -or $stashWrap -lt 0 -or $pageSwitch -lt 0) {
+        Fail "signature 10 (PD2's stash open/close wrapper) not found in ProjectDiablo.dll."
+    }
+    $wrapCall = $stashWrap + 10
+    $origStashEvent = (OffToVa $pe $wrapCall) + 5 + [BitConverter]::ToInt32($b, $wrapCall + 1)
+    if ($b[$wrapCall] -ne 0xE8 -or $origStashEvent -ne (OffToVa $pe $stashEvt)) {
+        Fail "PD2's stash open/close wrapper doesn't call the expected function."
+    }
+    $pageSwitchVa = OffToVa $pe $pageSwitch
+    Ok ("stash restore     0x{0:X8} (on close, back to Stash from a category)" -f (OffToVa $pe $wrapCall))
 }
 
 # ------------------------------------------------------------- the code ----
@@ -864,6 +901,36 @@ if ($gateStash) {
         @{ B = @(0xC3); End = $true; Label = "tabsret" }                # ret
     )
 }
+# The stash restore, called instead of PD2's stash open/close wrapper call: with
+# PlugY and a category still selected, it switches the page back to the Stash
+# category first, then runs the wrapper's target. Doing it before D2's stash
+# function means that function sees PlugY's page back in the live stash and saves
+# it on its own page; doing it after (as 7.0.0 did) was too late and could corrupt
+# the save.
+if ($gateStash) {
+    $prog += @(
+        @{ B = @(0x60); Label = "stashrestore" }                                # pushad
+        @{ B = @(0xE8,0,0,0,0, 0x58); Pic = $true }                            # call $+5 / pop eax
+        @{ B = @(0x80,0xB8,0,0,0,0, 0x00); PicDisp = $true; PicAddr = $flagVa }# cmp byte [eax + (PlugY flag - here)],0
+        @{ B = @(0x0F,0x84,0,0,0,0); ToLabel = "stashdone" }                   # je stashdone
+        @{ B = @(0x83,0xB8,0,0,0,0, 0x0A); PicDisp = $true; PicAddr = $tabVa } # cmp dword [eax + (tab - here)],0Ah
+        @{ B = @(0x0F,0x82,0,0,0,0); ToLabel = "stashdone" }                   # jb stashdone (Stash page)
+        @{ B = @(0x8B,0x5C,0x24,0x04) }                                        # mov ebx,[esp+4] (saved esi = player)
+        @{ B = @(0x85,0xDB) }                                                  # test ebx,ebx
+        @{ B = @(0x0F,0x84,0,0,0,0); ToLabel = "stashdone" }                   # je stashdone
+        @{ B = @(0x8B,0x4B,0x14) }                                             # mov ecx,[ebx+14h] (player data)
+        @{ B = @(0x85,0xC9) }                                                  # test ecx,ecx
+        @{ B = @(0x0F,0x84,0,0,0,0); ToLabel = "stashdone" }                   # je stashdone
+        @{ B = @(0x6A,0x00) }                                                  # push 0 (page switch arg)
+        @{ B = @(0x8B,0xCB) }                                                  # mov ecx,ebx
+        @{ B = @(0xBA,0x01,0x00,0x00,0x00) }                                   # mov edx,1 (page 1 = Stash)
+        @{ B = @(0xE8,0,0,0,0); To = $pageSwitchVa }                           # call <PD2 page switch>
+        @{ B = @(0x83,0xC4,0x04) }                                             # add esp,4
+        @{ B = @(0x61); Label = "stashdone" }                                  # popad
+        @{ B = @(0xE8,0,0,0,0); To = $origStashEvent }                         # call <D2 stash open/close function>
+        @{ B = @(0xC3); End = $true }                                          # ret
+    )
+}
 
 # code caves: runs of int3 padding inside the mapped part of .text
 $text = $pe.Sections | Where-Object { $_.Name -eq ".text" }
@@ -985,6 +1052,11 @@ if ($gateStash) {
     $tva = VaOf $labels["tabs"]
     Emit $tabs.Site ([byte[]](@(0xE8) + (Rel32 ((VaOf $tabs.Site) + 5) $tva)))
     Ok ("stash page tabs   0x{0:X8} -> 0x{1:X8} (PD2's P, I-IX hidden under PlugY)" -f (VaOf $tabs.Site), $tva)
+    # ...and the stash open/close wrapper returns to the Stash category first, so
+    # PlugY's page is back before PD2 and PlugY save
+    $rva = VaOf $labels["stashrestore"]
+    Emit ($wrapCall + 1) (Rel32 ((VaOf $wrapCall) + 5) $rva)
+    Ok ("stash restore     0x{0:X8} -> 0x{1:X8} (closing on a category returns to Stash; PlugY keeps its page)" -f (VaOf $wrapCall), $rva)
 }
 Emit $endSlot ([BitConverter]::GetBytes([uint32]0x1B))
 if ($keep -eq $S13_PANEL) { Ok ("hook table ends after entry {0} - the {1} hooks tested on Season 13" -f $keep, ($keep + 1)) }
@@ -1005,6 +1077,7 @@ for ($k = 0; $k -lt $prog.Count; $k++) {
     if ($prog[$k].ToLabel -and (DiskRel $placed[$k] $len) -ne (VaOf $labels[$prog[$k].ToLabel]))    { $bad++ }
 }
 foreach ($l in $links) { if ((DiskRel $l.Off 5) -ne (VaOf $l.To)) { $bad++ } }
+if ($gateStash -and (DiskRel $wrapCall 5) -ne (VaOf $labels["stashrestore"])) { $bad++ }
 if ($bad -gt 0) {
     if (Test-Path $backup) { Copy-Item $backup $dll -Force }
     Fail "verification failed after writing ($bad problems) - original restored."

@@ -57,6 +57,18 @@ The DLL is fine — the problem is how the game is launched:
 That's what versions before 4.0.0 do on Season 14. Run `Run-Patch.bat` from 4.0.0 or
 newer; it upgrades the DLL.
 
+**Items from a later PlugY page show up on page 1 after visiting a PD2 category**
+(Season 14, versions before 7.0.1)
+Open PlugY page 2, then one of PD2's categories (Gems, Runes, …), close the stash
+and leave the game: in the next game those items are on page 1. PD2 packs the
+PlugY page into its own page 1 when the category opens, and leaving the stash on
+the category never switched back, so PlugY no longer saved that page. From 7.0.1
+the stash close returns to the Stash category first, so PlugY's page is back
+before the save. Run `Run-Patch.bat` from 7.0.1 or newer to upgrade the DLL.
+Items that already moved stay where they are — **back up `Save` first**, then
+move them back to their page in game (or restore the `Save` backup from before
+the move).
+
 **PD2's stash page tabs (P, I–IX) show behind PlugY's page buttons** (Season 14)
 From 6.0.0 the patch hides them under PlugY. If you still see them, either:
 - the DLL was patched by an older version: run `Run-Patch.bat` from the current

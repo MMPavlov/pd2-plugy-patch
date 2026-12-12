@@ -106,6 +106,26 @@ The patch:
    pop  eax
    done: ret                   ; its jne acts on these flags
    ```
+   And the **stash restore**. PD2 wraps D2's stash open/close function to save its
+   current page before it and load it back after (ProjectDiablo.dll's
+   call <stash event> at +0x103A10DA). Under PlugY the categories use the same
+   page switch, but leaving the stash while a category is open never switched back:
+   PD2 had packed PlugY's current page into its own page 1. The call now goes to a
+   gate that runs **before** the original:
+   `sm
+   pushad
+   cmp  byte [PlugY flag], 0 / je done     ; only under PlugY
+   cmp  dword [tab], 0Ah / jb done         ; only on a category (10+)
+   mov  ebx, [esp+4]                       ; the player unit the call was given
+   ... / mov edx,1 / call <PD2 page switch> ; page 1 = Stash; restores PlugY's page
+   done: popad
+   call <D2 stash open/close function>     ; now it sees PlugY's page back
+   ret
+   `
+   That puts PlugY's items back on D2's stash page (4) before D2's function runs and
+   before PlugY and PD2 save, so PlugY saves them on their own page and PD2 does not
+   write them into its page 1. Running the switch after that call (the 7.0.0 test
+   build) was too late and corrupted the save.
    Nothing in any of them is an absolute address, so they still work if Windows loads
    ProjectDiablo.dll or D2Client.dll somewhere other than their usual address.
 3. **Redirect and cut the table** — only hooks tested alongside PlugY stay:
@@ -143,6 +163,7 @@ Everything is located by signature at run time:
 | PD2's checks for PlugY | every `cmp byte [flag], 0/al/dl/bl` + `jne` on the gate's flag in `.text`, with at most one `mov` to or from `[ebp+d8]`/`[esp+d8]` between them: 18, of the same forms in the same order on every Season 14 build; the 4 kept are recognised by what follows them (Season 14) |
 | material files | `mov reg, <"pd2_[hc_]shared.stash" / ".compendium">`, then the next call into `.text`: 7, all to one path builder, which the save and load checks lead to (Season 14) |
 | stash page tabs | `cmp [esp+20h],0 / mov [esp+10h],edi / jne X / cmp [esp+24h],0 / jne X / mov eax,[img] / … / push <"…\panel\stashtabs">`, once (Season 14) |
+| stash restore | `push [esp+8] / push [esp+8] / push esi / push ebx / call <stash open/close> / ret 8`, once; the call target is checked (Season 14) |
 | code caves | runs of `0xCC` at least as long as the longest instruction + a 5-byte jump, in the mapped part of `.text` |
 
 Running it on a DLL patched by an older version upgrades it automatically, starting
