@@ -1,5 +1,5 @@
 <#
-    Patch-PD2-PlugY.ps1   v7.0.1   (version-independent)
+    Patch-PD2-PlugY.ps1   v8.0.0   (version-independent)
 
     Restores Project Diablo 2's augmented item descriptions (green [min - max]
     stat ranges, Max Sockets, Base Speed, upgrade recipe) when launching through
@@ -35,7 +35,7 @@ param([string]$Path, [switch]$Restore, [switch]$NoPause)
 
 $ErrorActionPreference = "Stop"
 
-$VERSION = "7.0.1"   # bump on every change - see CHANGELOG.md
+$VERSION = "8.0.0"   # bump on every change - see CHANGELOG.md
 
 # Keep the window open at the end so the result can actually be read.
 # (Right-click > "Run with PowerShell" otherwise closes it instantly.)
@@ -438,7 +438,9 @@ function Test-Materials([byte[]]$a, $p, $tt) {
     $o -ge 0 -and $a[$o] -eq 0xE8 -and (U32 $a ($o + 1)) -eq 0 -and $a[$o + 5] -eq 0x58
 }
 # is the stash-close restore installed: does the wrapper's call point at a gate
-# (which starts with pushad) instead of at the original stash function?
+# (which starts with pushad) whose tail jumps to the original stash function?
+# 7.0.1's gate called the original and then returned, so it had no E9 to it
+# (and its `call` shifted the arguments; see the gate below).
 function Test-StashRestore([byte[]]$a, $p) {
     $w = FindSig $a @(0xFF,0x74,0x24,0x08, 0xFF,0x74,0x24,0x08, 0x56,0x53, 0xE8,-1,-1,-1,-1, 0xC2,0x08,0x00)
     $e = FindSig $a @(0x55,0x8B,0xEC,0x53,0x8B,0x5D,0x14,0x56,0x8B,0x75,0x0C,0x57,0x8B,0x7D,0x08,0x85,0xF6)
@@ -447,7 +449,17 @@ function Test-StashRestore([byte[]]$a, $p) {
     $target = (OffToVa $p $call) + 5 + [BitConverter]::ToInt32($a, $call + 1)
     $o = RvaToOff $p ($target - $p.ImageBase)
     if ($o -lt 0) { return $false }
-    $target -ne (OffToVa $p $e) -and $a[$o] -eq 0x60
+    if ($target -eq (OffToVa $p $e) -or $a[$o] -ne 0x60) { return $false }
+    $origVa = OffToVa $p $e
+    $sec = $p.Sections | Where-Object { $_.Name -eq ".text" } | Select-Object -First 1
+    if (-not $sec) { return $false }
+    $last = $sec.RawPtr + [Math]::Min($sec.VSize, $sec.RawSize) - 5
+    $i = [Array]::IndexOf($a, [byte]0xE9, [int]$sec.RawPtr)
+    while ($i -ge 0 -and $i -le $last) {
+        if ((OffToVa $p $i) + 5 + [BitConverter]::ToInt32($a, $i + 1) -eq $origVa) { return $true }
+        $i = [Array]::IndexOf($a, [byte]0xE9, $i + 1)
+    }
+    $false
 }
 function Test-HookSet([byte[]]$a, $tt) {
     if ($tt.PD2PanelIndex -lt $S13_PANEL) { return $false }
@@ -905,8 +917,13 @@ if ($gateStash) {
 # PlugY and a category still selected, it switches the page back to the Stash
 # category first, then runs the wrapper's target. Doing it before D2's stash
 # function means that function sees PlugY's page back in the live stash and saves
-# it on its own page; doing it after (as 7.0.0 did) was too late and could corrupt
-# the save.
+# it on its own page. The target is reached with a jmp - a tail call - so it gets the
+# wrapper's own stack: the return address the wrapper's call pushed, and the four
+# arguments right above it. 7.0.1 called it and then returned, adding another return
+# address above the arguments; whenever the page switch was skipped (Save & Quit)
+# the arguments were shifted down by one word and the D2Game stash routine got
+# a non-player unit and crashed in Storm.dll. The page switch is stdcall (ret 4), so
+# it pops its own pushed 0; pushad/popad must stay balanced around it.
 if ($gateStash) {
     $prog += @(
         @{ B = @(0x60); Label = "stashrestore" }                                # pushad
@@ -924,11 +941,9 @@ if ($gateStash) {
         @{ B = @(0x6A,0x00) }                                                  # push 0 (page switch arg)
         @{ B = @(0x8B,0xCB) }                                                  # mov ecx,ebx
         @{ B = @(0xBA,0x01,0x00,0x00,0x00) }                                   # mov edx,1 (page 1 = Stash)
-        @{ B = @(0xE8,0,0,0,0); To = $pageSwitchVa }                           # call <PD2 page switch>
-        @{ B = @(0x83,0xC4,0x04) }                                             # add esp,4
+        @{ B = @(0xE8,0,0,0,0); To = $pageSwitchVa }                           # call <PD2 page switch> (stdcall, ret 4)
         @{ B = @(0x61); Label = "stashdone" }                                  # popad
-        @{ B = @(0xE8,0,0,0,0); To = $origStashEvent }                         # call <D2 stash open/close function>
-        @{ B = @(0xC3); End = $true }                                          # ret
+        @{ B = @(0xE9,0,0,0,0); To = $origStashEvent; End = $true }            # jmp <D2 stash open/close function>
     )
 }
 

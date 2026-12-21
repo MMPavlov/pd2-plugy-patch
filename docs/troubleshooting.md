@@ -69,6 +69,13 @@ Items that already moved stay where they are — **back up `Save` first**, then
 move them back to their page in game (or restore the `Save` backup from before
 the move).
 
+**Crash on Save & Quit, `ACCESS_VIOLATION` in `Storm.dll`** (Season 14, 7.0.1)
+7.0.1's stash-restore gate passed shifted arguments to PD2's stash function
+whenever you saved and quit without a PD2 category selected (for example from the
+Stash category). The log's fault address is `Storm.dll` `…0x3B0CB`. Run
+`Run-Patch.bat` from 8.0.0: it upgrades the 7.0.1-patched DLL automatically. If it
+still crashes after that, run `Restore-Original.bat` and send `ProjectD2\D2yymmdd.txt`.
+
 **PD2's stash page tabs (P, I–IX) show behind PlugY's page buttons** (Season 14)
 From 6.0.0 the patch hides them under PlugY. If you still see them, either:
 - the DLL was patched by an older version: run `Run-Patch.bat` from the current

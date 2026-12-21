@@ -107,21 +107,27 @@ The patch:
    done: ret                   ; its jne acts on these flags
    ```
    And the **stash restore**. PD2 wraps D2's stash open/close function to save its
-   current page before it and load it back after (ProjectDiablo.dll's
-   call <stash event> at +0x103A10DA). Under PlugY the categories use the same
+   current page before it and load it back after. Under PlugY the categories use the same
    page switch, but leaving the stash while a category is open never switched back:
-   PD2 had packed PlugY's current page into its own page 1. The call now goes to a
+   PD2 had packed PlugY's current page into its own page 1. The call goes to a
    gate that runs **before** the original:
-   `sm
+   ```asm
    pushad
    cmp  byte [PlugY flag], 0 / je done     ; only under PlugY
    cmp  dword [tab], 0Ah / jb done         ; only on a category (10+)
    mov  ebx, [esp+4]                       ; the player unit the call was given
    ... / mov edx,1 / call <PD2 page switch> ; page 1 = Stash; restores PlugY's page
    done: popad
-   call <D2 stash open/close function>     ; now it sees PlugY's page back
-   ret
-   `
+   jmp  <D2 stash open/close function>     ; now it sees PlugY's page back
+   ```
+   The page switch is `stdcall` (`ret 4`): it pops the 0 pushed for it, leaving
+   `pushad`/`popad` balanced. The target is reached with `jmp`: the call the gate
+   replaced pushed the wrapper's return address, which is the original's return
+   address, and its four arguments follow on the stack. 7.0.1 `call`ed the original
+   and then `ret`urned, adding a return address above the arguments; whenever the
+   gate skipped the page switch (Save & Quit while not on a category) the arguments
+   shifted by one word, the D2Game stash routine got a non-player unit, and it
+   crashed in `Storm.dll`. 8.0.0 tail-jumps.
    That puts PlugY's items back on D2's stash page (4) before D2's function runs and
    before PlugY and PD2 save, so PlugY saves them on their own page and PD2 does not
    write them into its page 1. Running the switch after that call (the 7.0.0 test

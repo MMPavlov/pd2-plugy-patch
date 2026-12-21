@@ -6,6 +6,58 @@ If you're helping someone, ask which version they have first.
 Versioning: **MAJOR** changes what gets written into the DLL, **MINOR** adds
 features or usability changes, **PATCH** is fixes only.
 
+## 8.0.0 — 2026-12-21
+
+Fixes a **Save & Quit crash introduced by 7.0.1** on Season 14. 7.0.1's
+stash-restore gate called PD2's stash function and then returned, leaving the
+gate's own return address on the stack above the call's four arguments. Whenever
+the gate skipped the page switch — saving and quitting without a PD2 category
+selected, for example from the Stash category — the original function got its
+arguments shifted by one word: the D2Game stash routine treated the wrapper's EBX
+instead of the player unit as the player (`[unit] != 0`, so `edi = 0`) and called
+`strncpy(buf, 0x1D, 50)`, faulting in `Storm.dll` at `6FC2B0CB` (RVA `0x3B0CB`)
+with an ACCESS_VIOLATION. The gate also did `add esp,4` after the page-switch
+call, which is `stdcall` (`ret 4`) and already pops its argument.
+
+Reported from the Season 14 2026-11-23 build (`ProjectDiablo.dll` 5,253,632 bytes,
+SHA-256 `E7EEC2564811C7B3…`; 7.0.1 patched it to `0167227BD0F1D10E…`) launched
+through `Launch-PD2-PlugY.bat`; without the patch the game runs.
+
+### Fixed
+- **Stash restore gate tail-jumps to PD2's stash function** (`jmp` instead of
+  `call` + `ret`), so the function gets the wrapper's return address and its four
+  arguments where it expects them. Removed the extra `add esp,4` after the
+  page-switch call (`ret 4` already pops the pushed page argument); `popad` now
+  restores the right registers on both paths.
+- **7.0.1-patched DLLs are upgraded, not reported as current.** `Test-StashRestore`
+  now also requires the gate's `jmp` to the original stash function, so
+  `Run-Patch.bat` says *patched by an older version of this script - upgrading* and
+  re-patches from `ProjectDiablo.dll.stock-backup` (backup kept).
+
+### Changed
+- **Major bump: the bytes written into `ProjectDiablo.dll` change** (the Season 14
+  stash gate; 543 bytes in 70 caves instead of 547). A Season 14 DLL patched by
+  7.0.1 or older is upgraded from `ProjectDiablo.dll.stock-backup`; restore still
+  refuses a cross-build backup. Season 13 output is unchanged and byte-identical to
+  3.1.0–7.0.1, so `ALREADY PATCHED` still holds on Season 13.
+- Launcher (`6.2.0`) and `PD2-Diag` are unchanged; their banners still say 6.2.0.
+
+### Checked
+- `dist\test-patcher.ps1` on Season 14 (`ProjectDiablo.dll.stock-backup`,
+  `6C30A1DC…`) and Season 13 (`ProjectDiablo.dll.stock-538A77B7`): fresh, re-run
+  `ALREADY PATCHED`, restore identical, upgrade from v2.2.0 identical to fresh.
+  Season 13 fresh output is byte-identical to 7.0.1's (`4B296C6DFBA3E8FA…`).
+- Season 14 2026-11-23 build (stock `E7EEC2564811C7B3…`, 5,253,632 bytes, from
+  `D:\D2\Diablo 2\ProjectD2`): fresh patch `SUCCESS` → `5D9068D80F9E4B39…`; re-run
+  `ALREADY PATCHED`; restore identical; a 7.0.1-patched copy (`0167227BD0F1D10E…`)
+  is detected as older and upgraded to the same `5D9068D80F9E4B39…`, backup kept.
+- Disassembled the fixed gate on that build, following every cave link: skip paths
+  land on `popad`, then `jmp 0x1036E9C0`; the page-switch call is `ret 4` with no
+  `add esp,4`. Cross-checked the 7.0.1 crash stack (`D2261221.txt`): the shifted
+  arguments explain the non-player `ESI` and the `Storm.dll` fault exactly.
+- **In game: not yet run.** The Save & Quit path and the stash-page test still need
+  a run on the 2026-11-23 build.
+
 ## 7.0.1 — 2026-12-12
 
 Fixes items on PlugY's shared pages moving to the first page. Put something on
