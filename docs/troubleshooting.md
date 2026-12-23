@@ -76,20 +76,28 @@ Stash category). The log's fault address is `Storm.dll` `…0x3B0CB`. Run
 `Run-Patch.bat` from 8.0.0: it upgrades the 7.0.1-patched DLL automatically. If it
 still crashes after that, run `Restore-Original.bat` and send `ProjectD2\D2yymmdd.txt`.
 
-**PlugY's stash page number starts at 6 instead of 1** (before 9.0.0)
-With the patch active, PD2's player-data fields at `+16Ch..+177h` overlapped PlugY's
-per-player stash data at `+16Ch`, so PD2's counter was PlugY's page count and PlugY
-showed extra pages (`Shared Page 6`, …). 9.0.0 moves PlugY's data to `+1ACh` by
-patching `D2Common.dll`'s player-data size (`16Ch → 1ACh`, zeroing `5Bh → 6Bh`
-dwords). Run `Run-Patch.bat` from 9.0.0; it upgrades `ProjectDiablo.dll` and patches
-`D2Common.dll` (backing it up as `D2Common.dll.stock-backup`). Existing extra PlugY
-pages in a save stay where they are.
+**`ACCESS_VIOLATION` in `PlugY.K_Chain3.dll` when changing stash pages** (9.0.0)
+Clicking Next/Previous page crashed as soon as the page changed. 9.0.0 patched
+`D2Common.dll`'s player-data size (`16Ch → 1ACh`) to stop PD2's player-data fields
+overlapping PlugY's; PlugY 14.03 then faulted in `PlugY.K_Chain3.dll`. 10.0.0 takes
+that change back. Run `Run-Patch.bat` from 10.0.0: it detects the 9.0.0-patched
+`D2Common.dll` and puts it back to stock (from `D2Common.dll.stock-backup`, or by
+restoring the two constants). `Restore-Original.bat` does the same.
+
+**PlugY's stash page number starts at 6 instead of 1** (known quirk)
+With the patch active, PD2's player-data fields at `+16Ch..+177h` overlap PlugY's
+per-player stash data at `+16Ch`, so PD2's counter can read as PlugY's page count and
+PlugY shows extra pages (`Shared Page 6`, …). 9.0.0 tried to move PlugY's data to
+`+1ACh` by patching `D2Common.dll`, but that crashed PlugY page switching (see
+above), so 10.0.0 reverted it. Extra PlugY pages a save already has stay where they
+are. Run the current `Run-Patch.bat` so `D2Common.dll` is back to stock.
 
 **A second plain item tooltip appears behind PD2's with D2GL HD Text (`-3dfx`)**
 (before 9.0.0) D2GL's HD Text makes D2's own tooltip visible again even with the
-mouse moved off-screen. 9.0.0 also clears D2Client's `selected_item` while D2's panel
-draw runs and restores it before PD2's renderer, so only PD2's augmented tooltip is
-drawn. Run `Run-Patch.bat` from 9.0.0.
+mouse moved off-screen. From 9.0.0 the patch also clears D2Client's `selected_item`
+while D2's panel draw runs and restores it before PD2's renderer, so only PD2's
+augmented tooltip is drawn. Run `Run-Patch.bat` from 10.0.0 (9.0.0 has the tooltip
+fix but also the D2Common change that crashed PlugY page switching).
 
 **PD2's stash page tabs (P, I–IX) show behind PlugY's page buttons** (Season 14)
 From 6.0.0 the patch hides them under PlugY. If you still see them, either:

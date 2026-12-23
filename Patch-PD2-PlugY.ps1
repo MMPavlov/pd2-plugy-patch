@@ -1,5 +1,5 @@
 <#
-    Patch-PD2-PlugY.ps1   v9.0.0   (version-independent)
+    Patch-PD2-PlugY.ps1   v10.0.0   (version-independent)
 
     Restores Project Diablo 2's augmented item descriptions (green [min - max]
     stat ranges, Max Sockets, Base Speed, upgrade recipe) when launching through
@@ -12,12 +12,17 @@
     Save\shared.stash, apart from PD2's own pd2_shared.stash. PD2's own stash
     page tabs (P, I-IX) are hidden under PlugY; its page buttons are there.
 
-    Also patches D2Common.dll's player-data size (16Ch -> 1ACh) so PlugY's
-    per-player stash data sits past the fields PD2 uses: without it PD2's
-    counter was PlugY's page count, and PlugY's stash page number started at 6
-    instead of 1 with the patch active. And on Season 14 it hides D2's hovered
-    item as well as the mouse from D2's own panel draw, so with D2GL's HD Text
-    (-3dfx) only PD2's tooltip is drawn - no second plain tooltip behind it.
+    On Season 14 it hides D2's hovered item as well as the mouse from D2's own
+    panel draw, so with D2GL's HD Text (-3dfx) only PD2's tooltip is drawn - no
+    second plain tooltip behind it.
+
+    10.0.0 takes back 9.0.0's D2Common.dll change. 9.0.0 changed D2Common's
+    player-data size (16Ch -> 1ACh) to move PlugY's per-player stash data past
+    PD2's fields at playerData+16Ch..+177h (PD2's counter there was PlugY's page
+    count, so pages started at 6), but with that change PlugY crashed
+    (ACCESS_VIOLATION in PlugY.K_Chain3.dll) as soon as a stash page was changed
+    on the 2026-11-23 build. This version puts D2Common.dll back to stock if
+    9.0.0 patched it, and leaves D2Common.dll alone.
 
     Nothing is hardcoded to a particular ProjectDiablo.dll build. Every address is
     located by byte signature at run time, so this keeps working across PD2 updates.
@@ -42,7 +47,7 @@ param([string]$Path, [switch]$Restore, [switch]$NoPause)
 
 $ErrorActionPreference = "Stop"
 
-$VERSION = "9.0.0"   # bump on every change - see CHANGELOG.md
+$VERSION = "10.0.0"   # bump on every change - see CHANGELOG.md
 
 # Keep the window open at the end so the result can actually be read.
 # (Right-click > "Run with PowerShell" otherwise closes it instantly.)
@@ -206,12 +211,15 @@ function Get-TextHits([byte[]]$a, $sec, [int[]]$sig) {
 # +170h and +174h (tick threshold, flag, counter), so with PlugY the fields
 # overlap: PD2's counter is PlugY's nbSelfPages, and the stash page number
 # grows (page 6 instead of 1) as PlugY creates extra stashes.
-# This changes the allocation and zeroing to 1ACh bytes (6Bh dwords), moving
-# PlugY's data to playerData+1ACh, past PD2's fields (+16Ch..+177h). PlugY adds
-# its 1Ch bytes to the size (total 1C8h, the same Fog memory class as 188h).
+# 9.0.0 changed the allocation and zeroing to 1ACh bytes (6Bh dwords), moving
+# PlugY's data to playerData+1ACh. That made PlugY.K_Chain3.dll crash
+# (ACCESS_VIOLATION) as soon as a stash page was changed on the 2026-11-23
+# build, so 10.0.0 no longer writes it: these patterns only recognise a
+# 9.0.0-patched D2Common.dll so it can be put back to stock.
 $COMMON_SIG = @(0xBA, 0x6C,0x01,0x00,0x00, 0xE8,-1,-1,-1,-1, 0x8B,0xF8,0x89,0x7E,0x14,0x33,0xC0, 0xB9, 0x5B,0x00,0x00,0x00, 0xF3,0xAB)
 $COMMON_PATCHED = @(0xBA, 0xAC,0x01,0x00,0x00, 0xE8,-1,-1,-1,-1, 0x8B,0xF8,0x89,0x7E,0x14,0x33,0xC0, 0xB9, 0x6B,0x00,0x00,0x00, 0xF3,0xAB)
 function Find-D2Common([byte[]]$a, [string]$label, [switch]$Soft) {
+    if ($Soft -and ($a.Length -lt 0x100 -or $a[0] -ne 0x4D -or $a[1] -ne 0x5A)) { return $null }
     $pe = Get-PE $a $label
     $sec = $pe.Sections | Where-Object { $_.Name -eq ".text" } | Select-Object -First 1
     if (-not $sec) { if ($Soft) { return $null }; Fail "$label has no .text section." }
@@ -595,7 +603,14 @@ if ($Restore) {
     Stop-Here 0
 }
 if (-not (Test-Path $d2c)) { Fail "D2Client.dll not found - needed to locate the panel-draw function." }
-if (-not (Test-Path $d2com)) { Fail "D2Common.dll not found - PlugY needs it and the patch changes its player-data size." }
+# D2Common.dll isn't changed by this version (10.0.0). If 9.0.0 patched its
+# player-data size, recognise that so it can be put back to stock.
+$dm = $null; $dt = $null
+if (Test-Path $d2com) {
+    $dm = [System.IO.File]::ReadAllBytes($d2com)
+    $dt = Find-D2Common $dm "D2Common.dll" -Soft
+}
+$undoCommon = [bool]($dt -and $dt.Patched)
 
 # --------------------------------------------------------- ProjectDiablo ----
 
@@ -609,10 +624,13 @@ Info "this takes a few seconds"
 
 $t = Find-Targets $b "ProjectDiablo.dll" $pe
 Ok ("-plugy gate       0x{0:X6}" -f $t.Gate)
-$dm = [System.IO.File]::ReadAllBytes($d2com)
-$dt = Find-D2Common $dm "D2Common.dll"
-Ok ("D2Common target   file 0x{0:X}  player data {1}, PlugY at +{2:X}" -f $dt.Alloc,
-    $(if ($dt.Patched) { "1ACh" } else { "16Ch" }), $(if ($dt.Patched) { 0x1AC } else { 0x16C }))
+if ($undoCommon) {
+    Ok ("D2Common.dll      file 0x{0:X} has the 9.0.0 player-data change (1ACh) - putting it back to stock" -f $dt.Alloc)
+} elseif ($dt) {
+    Info "D2Common.dll      stock (not changed by this version)"
+} else {
+    Info "D2Common.dll      1.13c player-data pattern not found - left as it is"
+}
 
 # Checked before "already patched", so a patch on a build this doesn't know is never
 # reported as fine.
@@ -653,7 +671,7 @@ if ($t.Patched) {
         (Test-Handlers $b $t) -eq $s14 -and (Test-Materials $b $pe $t) -eq $s14 -and
         (Test-StashRestore $b $pe) -eq $s14 -and
         [bool]((Find-TabsDraw $b $pe) | Where-Object { $_.Patched }) -eq $s14
-    if ($pd2Current -and $dt.Patched) {
+    if ($pd2Current -and -not $undoCommon) {
         Write-Host ""
         Write-Host "  ============================================" -ForegroundColor Green
         Write-Host "   ALREADY PATCHED - nothing to do" -ForegroundColor Green
@@ -666,10 +684,11 @@ if ($t.Patched) {
     }
 
     if ($pd2Current) {
-        # Same version's bytes in ProjectDiablo.dll, but D2Common.dll isn't patched yet
-        # (for example only D2Common.dll was put back). Re-emit from the backup.
+        # Same bytes in ProjectDiablo.dll, but D2Common.dll still has 9.0.0's
+        # player-data change (which crashed PlugY page switching). Re-emit from
+        # the backup and put D2Common.dll back to stock.
         Write-Host ""
-        Write-Host "  ProjectDiablo.dll is current; D2Common.dll isn't patched yet - finishing it." -ForegroundColor Yellow
+        Write-Host "  ProjectDiablo.dll is current; undoing 9.0.0's D2Common.dll change." -ForegroundColor Yellow
     } else {
         # Patched by an older version of this script. Upgrade starting from the
         # original DLL, which the older version saved as the backup.
@@ -1141,26 +1160,21 @@ Write-Host "Patching..." -ForegroundColor Cyan
 if ($upgrading) { Info "keeping existing ProjectDiablo.dll.stock-backup (it's the original)" }
 else { Copy-Item $dll $backup -Force; Ok "backed up original -> ProjectDiablo.dll.stock-backup" }
 
-# D2Common.dll: back up the original before changing it (never overwrite a valid backup)
-$dmBefore = [byte[]]$dm.Clone()
-$cbGood = $false
-if (Test-Path $backupCommon) {
-    $cb = [System.IO.File]::ReadAllBytes($backupCommon)
-    $cbt = if ($cb.Length -eq $dm.Length) { Find-D2Common $cb "D2Common.dll.stock-backup" -Soft } else { $null }
-    $cbGood = [bool]($cbt -and -not $cbt.Patched -and $cbt.Off -eq $dt.Off)
-}
-$commonChanged = -not $dt.Patched
-if (-not $cbGood) {
-    if ($dt.Patched) { [System.IO.File]::WriteAllBytes($backupCommon, (Get-CommonStock $dm $dt)) }
-    else { Copy-Item $d2com $backupCommon -Force }
-    Ok "backed up original -> D2Common.dll.stock-backup"
-} elseif ($commonChanged) {
-    Info "keeping existing D2Common.dll.stock-backup (it's the original)"
-}
-if ($commonChanged) {
-    [Array]::Copy((LE 0x1AC), 0, $dm, $dt.Alloc, 4)
-    [Array]::Copy((LE 0x6B), 0, $dm, $dt.Clear, 4)
-    Ok "D2Common player data 16Ch -> 1ACh, zeroed 5Bh -> 6Bh dwords (PlugY's stash data moves to +1ACh)"
+# D2Common.dll: 9.0.0 changed its player-data size, and that crashed PlugY page
+# switching. Put a 9.0.0-patched file back to stock: from the stock backup when
+# it's a clean copy of the same site, otherwise by restoring the two immediates.
+$dmBefore = if ($undoCommon) { [byte[]]$dm.Clone() } else { $null }
+$dmAfter  = $null
+$commonChanged = $false
+if ($undoCommon) {
+    if (Test-Path $backupCommon) {
+        $cb = [System.IO.File]::ReadAllBytes($backupCommon)
+        $cbt = if ($cb.Length -eq $dm.Length) { Find-D2Common $cb "D2Common.dll.stock-backup" -Soft } else { $null }
+        if ($cbt -and -not $cbt.Patched -and $cbt.Off -eq $dt.Off) { $dmAfter = $cb }
+    }
+    if (-not $dmAfter) { $dmAfter = Get-CommonStock $dm $dt }
+    $commonChanged = $true
+    Ok "D2Common.dll player data 1ACh -> 16Ch, zeroed 6Bh -> 5Bh dwords (9.0.0's change undone)"
 }
 
 Emit $t.Jne ([byte[]](0x90, 0x90))
@@ -1219,7 +1233,7 @@ if ($keep -eq $S13_PANEL) { Ok ("hook table ends after entry {0} - the {1} hooks
 else { Ok ("hook table ends after entry {0} - Season 13's hooks minus the call PlugY hooks (0x4437C), then the stash gates and switches" -f (($endSlot - $t.TableOff) / 20 - 1)) }
 
 try {
-    if ($commonChanged) { [System.IO.File]::WriteAllBytes($d2com, $dm) }
+    if ($commonChanged) { [System.IO.File]::WriteAllBytes($d2com, $dmAfter) }
     [System.IO.File]::WriteAllBytes($dll, $b)
 } catch {
     if ($commonChanged) { try { [System.IO.File]::WriteAllBytes($d2com, $dmBefore) } catch {} }
@@ -1243,8 +1257,8 @@ if ($gateStash -and (DiskRel $wrapCall 5) -ne (VaOf $labels["stashrestore"])) { 
 if ($commonChanged) {
     $dv = [System.IO.File]::ReadAllBytes($d2com)
     $dvt = Find-D2Common $dv "D2Common.dll" -Soft
-    if (-not $dvt -or -not $dvt.Patched -or $dvt.Off -ne $dt.Off -or
-        (U32 $dv $dt.Alloc) -ne 0x1AC -or (U32 $dv $dt.Clear) -ne 0x6B) { $bad++ }
+    if (-not $dvt -or $dvt.Patched -or $dvt.Off -ne $dt.Off -or
+        (U32 $dv $dt.Alloc) -ne 0x16C -or (U32 $dv $dt.Clear) -ne 0x5B) { $bad++ }
 }
 if ($bad -gt 0) {
     if (Test-Path $backup) { Copy-Item $backup $dll -Force }

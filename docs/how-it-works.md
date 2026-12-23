@@ -135,16 +135,20 @@ The patch:
    build) was too late and corrupted the save.
    Nothing in any of them is an absolute address, so they still work if Windows loads
    ProjectDiablo.dll or D2Client.dll somewhere other than their usual address.
-   **D2Common player-data size** — PlugY 14.03 reads the `16Ch` immediate in
-   `D2InitPlayerData` (`D2InitPlayerData+0x49`) to place its `PYPlayerData` (1Ch
-   bytes) at `playerData+16Ch`, and redirects that allocation call to its wrapper,
-   which adds 1Ch to the size. PD2 also uses `playerData+16Ch`, `+170h` and `+174h`
-   (tick threshold, flag and counter); PlugY's fields overlapped them, so PD2's
-   counter was PlugY's `nbSelfPages` and PlugY's stash page number started at 6
-   instead of 1. The script changes D2Common's `mov edx,16Ch` to `1ACh` and the
-   `mov ecx,5Bh` it zeroes right after (`rep stosd`) to `6Bh` (107 dwords = 1ACh
-   bytes). PlugY's data then sits at `playerData+1ACh`, past PD2's fields; PlugY's
-   wrapper allocates `1ACh+1Ch=1C8h` bytes, the same Fog memory class as `188h`.
+   **D2Common player-data size (withdrawn in 10.0.0)** — PlugY 14.03 reads the
+   `16Ch` immediate in `D2InitPlayerData` (`D2InitPlayerData+0x49`) to place its
+   `PYPlayerData` (1Ch bytes) at `playerData+16Ch`, and redirects that allocation
+   call to its wrapper, which adds 1Ch to the size. PD2 also uses
+   `playerData+16Ch`, `+170h` and `+174h` (tick threshold, flag and counter), so
+   PlugY's fields overlap them: PD2's counter can be PlugY's `nbSelfPages` and
+   PlugY's stash page number starts at 6 instead of 1 (known quirk). 9.0.0 changed
+   D2Common's `mov edx,16Ch` to `1ACh` and the `mov ecx,5Bh` it zeroes right after
+   (`rep stosd`) to `6Bh` to move PlugY's data to `playerData+1ACh`; on the
+   2026-11-23 build PlugY then crashed (`ACCESS_VIOLATION` in
+   `PlugY.K_Chain3.dll`) as soon as a stash page was changed. 10.0.0 reverts it:
+   the script only recognises a 9.0.0-patched D2Common (the `AC`/`6B` form) to put
+   it back to stock (from `D2Common.dll.stock-backup`, or the two immediates) and
+   doesn't change a stock one.
 3. **Redirect and cut the table** — only hooks tested alongside PlugY stay:
    - **Season 13** (35 entries): entries 0–13 stay, entry 14 (the panel hook) now
      points at the code above, and the table ends after it. Later hooks assume PD2
@@ -174,7 +178,7 @@ Everything is located by signature at run time:
 | stash-open flag | D2Client's `GetUIState` (`83 F8 26 … 8B 04 85 ???????? C3`), UI index `0x19` |
 | mouse position | the `mov eax,[MouseX]` / `mov ecx,[MouseY]` at the start of the panel draw (Season 14) |
 | hovered item | D2Client `selected_item` (`D2Client+0x11BC38`), pushed/zeroed/popped around the panel draw (Season 14) |
-| D2Common player data | `BA 6C 01 00 00 E8 ?? ?? ?? ?? 8B F8 89 7E 14 33 C0 B9 5B 00 00 00 F3 AB` (patched: `AC`/`6B`), once in `D2Common.dll` `.text` (signature 11) |
+| D2Common player data | `BA 6C 01 00 00 E8 ?? ?? ?? ?? 8B F8 89 7E 14 33 C0 B9 5B 00 00 00 F3 AB` (9.0.0-patched form: `AC`/`6B`), once in `D2Common.dll` `.text` (signature 11) — only used to recognise and undo 9.0.0's change |
 | Stash-category check | PD2's `push 19h / call GetUIState / … / call IsStashTab / …`, its callee checked to be `cmp dword [tab], 9 / setbe al / ret` (Season 14) |
 | stash click site | `mov eax,ebx / call` at `D2Client.dll` RVA `0x9B885`, then `je` to `mov edi,ebx / call` at `0x9B8A3` (PlugY's mouse-down check), checked (Season 14) |
 | stash draw site | `push eax / mov byte [flag],4 / call / mov [flag],bl` at `D2Client.dll` RVA `0x99A42`, right before the stash-button call, checked (Season 14) |
@@ -186,9 +190,9 @@ Everything is located by signature at run time:
 | code caves | runs of `0xCC` at least as long as the longest instruction + a 5-byte jump, in the mapped part of `.text` |
 
 Running it on a DLL patched by an older version upgrades it automatically, starting
-from `ProjectDiablo.dll.stock-backup`; `D2Common.dll` is backed up as
-`D2Common.dll.stock-backup` before it is changed (the same stock 1.13c file in every
-install), and `-Restore` puts both files back.
+from `ProjectDiablo.dll.stock-backup`. `D2Common.dll` is not changed by 10.0.0; a
+copy still carrying 9.0.0's change is put back to stock, and `-Restore` puts both
+files back.
 
 Before writing anything the script checks every site in both files; after writing it
 re-reads them and verifies each change, restoring the backups automatically if

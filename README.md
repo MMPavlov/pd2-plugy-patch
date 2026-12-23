@@ -68,8 +68,9 @@ run `Run-Patch.bat` and `Run-SPPlus-Patch.bat` —
 | box titled *PlugY*, `EXCEPTION_ACCESS_VIOLATION` | run `PD2-Diag.bat` and send the report; the patch isn't involved |
 | `ALREADY PATCHED` but still no ranges | launch with `Launch-PD2-PlugY.bat`, and `Param=` needs `-plugy` |
 | every stash page button goes to the next page | patch older than 4.0.0 — run the current `Run-Patch.bat` |
-| PlugY stash page number starts at 6 instead of 1 | patch older than 9.0.0 — run the current `Run-Patch.bat` |
-| a second plain tooltip behind PD2's with D2GL HD Text (`-3dfx`) | patch older than 9.0.0 — run the current `Run-Patch.bat` |
+| PlugY stash page number starts at 6 instead of 1 | known quirk — 9.0.0's fix crashed PlugY page switching and was withdrawn; extra pages are harmless |
+| a second plain tooltip behind PD2's with D2GL HD Text (`-3dfx`) | patch older than 9.0.0, or the withdrawn 9.0.0 — run the current `Run-Patch.bat` |
+| `ACCESS_VIOLATION` in `PlugY.K_Chain3.dll` when changing stash pages | 9.0.0's D2Common change — run `Run-Patch.bat` from 10.0.0 (it puts `D2Common.dll` back) |
 | `FAILED: signature ... not found` / *isn't supported yet* | PD2 changed; nothing was written, wait for a patch update |
 | `>>> DIABLO II IS RUNNING <<<` | close `Game.exe` and run it again; nothing was changed |
 
@@ -81,9 +82,9 @@ Every other message, and the three known cosmetic quirks:
 Double-click **`Restore-Original.bat`**. It copies `ProjectDiablo.dll.stock-backup`
 (made automatically when patching) back over `ProjectDiablo.dll`, after checking that
 the DLL is patched and the backup is from the same PD2 build — so it never puts an old
-season's DLL into an updated game. It also restores `D2Common.dll` from
-`D2Common.dll.stock-backup` (and reverts its two changed constants if that backup is
-missing).
+season's DLL into an updated game. If 9.0.0 patched `D2Common.dll`, it also puts that
+back from `D2Common.dll.stock-backup` (or reverts its two changed constants if the
+backup is missing).
 
 ## What's in the folder
 

@@ -6,7 +6,58 @@ If you're helping someone, ask which version they have first.
 Versioning: **MAJOR** changes what gets written into the DLL, **MINOR** adds
 features or usability changes, **PATCH** is fixes only.
 
-## 9.0.0 — 2026-12-23
+## 10.0.0 — 2026-12-23
+
+**9.0.0 is withdrawn: its `D2Common.dll` change crashed PlugY page switching.**
+10.0.0 keeps 9.0.0's D2GL HD Text tooltip fix and takes the D2Common change back.
+
+### Fixed
+- **`ACCESS_VIOLATION` in `PlugY.K_Chain3.dll` when changing stash pages (9.0.0).**
+  With 9.0.0 installed, clicking Next/Previous page in the stash crashed as soon as
+  the page changed (`UNHANDLED EXCEPTION: ACCESS_VIOLATION (c0000005)`, fault in
+  `PlugY.K_Chain3.dll`, `edx=1ACh`). Confirmed live on the 2026-11-23 build
+  (`E7EEC256`): it happened with the v9 `ProjectDiablo.dll` + v9 `D2Common.dll`
+  (`A85CD144`), and also with the stock `ProjectDiablo.dll` + v9 `D2Common.dll`;
+  with stock `D2Common.dll` (`59FA5928`) page switching worked (`Shared Page 2 → 3
+  → 4 → 3`). The cause was 9.0.0's `16Ch → 1ACh` player-data change in
+  `D2Common.dll`.
+- **9.0.0-patched `D2Common.dll` is put back to stock.** `Run-Patch.bat` from 10.0.0
+  recognises the 9.0.0 bytes (`AC`/`6B` at D2Common's signature 11 site) and
+  restores the stock 1.13c file: from `D2Common.dll.stock-backup` when it's a clean
+  copy of the same site, otherwise by writing `16Ch`/`5Bh` back in place. `-Restore`
+  does the same. A stock `D2Common.dll` is left alone (a file that doesn't match the
+  pattern no longer stops the patch).
+
+### Changed
+- **Major bump: bytes written change** — `D2Common.dll` is no longer modified.
+  `ProjectDiablo.dll` output is identical to 9.0.0 (same hashes), so a 9.0.0-patched
+  `ProjectDiablo.dll` stays current and only `D2Common.dll` is put back; DLLs
+  patched by 8.0.0 or older are upgraded from `ProjectDiablo.dll.stock-backup` as
+  before. Launcher (`6.2.0`) and `PD2-Diag` are unchanged.
+- **Known quirk again:** PlugY's stash page number can start at 6 instead of 1
+  (PD2's player-data fields at `+16Ch..+177h` overlap PlugY's data). 9.0.0's fix
+  attempted in D2Common and is withdrawn; the extra pages are harmless.
+
+### Checked
+- Offline on D:'s stock DLLs (`ProjectDiablo` `E7EEC256`, `D2Common` `59FA5928`):
+  fresh patch → `5483D24C` PD2, D2Common untouched; re-run `ALREADY PATCHED`;
+  `-Restore` both identical; upgrade from v8.0.0 → same as fresh; v9-patched state
+  (PD2 + D2Common `A85CD144`, with backups) → `D2Common.dll` back to `59FA5928`
+  and PD2 stays `5483D24C`, re-run `ALREADY PATCHED`; v9 D2Common only + stock PD2
+  → both correct; v9-patched D2Common with no backup → reverted in place; v9 state
+  with no backups at all → fails before writing anything; non-1.13c D2Common → left
+  untouched, PD2 patched. (v10's DLL output is the same state as live-tested below.)
+- In game on D: (2026-11-23 build `E7EEC256`, D2GL `-3dfx`, `hd_text: true`):
+  patched `ProjectDiablo.dll` + stock `D2Common.dll` — stash opened, page labels
+  read `Shared Page 2 → 3 → 4 → 3` and pages changed without a crash; Gems/Runes
+  categories switch when the button is clicked (the earlier "category click"
+  failures were clicks landing between the buttons); an equipped item showed one
+  augmented HD tooltip, no second plain one.
+- Not re-run in game: the full page-2 → category → Save & Exit → new game item
+  check (the stash-restore gate is unchanged from 8.0.0; the 10.0.0 DLL output is
+  the state tested above).
+
+## 9.0.0 — 2026-12-23 (withdrawn)
 
 Fixes two remaining problems with the patch active: D2GL's **HD Text** (`-3dfx`)
 made D2 draw a second plain item tooltip behind PD2's augmented one, and PlugY's
