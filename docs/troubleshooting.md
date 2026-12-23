@@ -76,6 +76,21 @@ Stash category). The log's fault address is `Storm.dll` `…0x3B0CB`. Run
 `Run-Patch.bat` from 8.0.0: it upgrades the 7.0.1-patched DLL automatically. If it
 still crashes after that, run `Restore-Original.bat` and send `ProjectD2\D2yymmdd.txt`.
 
+**PlugY's stash page number starts at 6 instead of 1** (before 9.0.0)
+With the patch active, PD2's player-data fields at `+16Ch..+177h` overlapped PlugY's
+per-player stash data at `+16Ch`, so PD2's counter was PlugY's page count and PlugY
+showed extra pages (`Shared Page 6`, …). 9.0.0 moves PlugY's data to `+1ACh` by
+patching `D2Common.dll`'s player-data size (`16Ch → 1ACh`, zeroing `5Bh → 6Bh`
+dwords). Run `Run-Patch.bat` from 9.0.0; it upgrades `ProjectDiablo.dll` and patches
+`D2Common.dll` (backing it up as `D2Common.dll.stock-backup`). Existing extra PlugY
+pages in a save stay where they are.
+
+**A second plain item tooltip appears behind PD2's with D2GL HD Text (`-3dfx`)**
+(before 9.0.0) D2GL's HD Text makes D2's own tooltip visible again even with the
+mouse moved off-screen. 9.0.0 also clears D2Client's `selected_item` while D2's panel
+draw runs and restores it before PD2's renderer, so only PD2's augmented tooltip is
+drawn. Run `Run-Patch.bat` from 9.0.0.
+
 **PD2's stash page tabs (P, I–IX) show behind PlugY's page buttons** (Season 14)
 From 6.0.0 the patch hides them under PlugY. If you still see them, either:
 - the DLL was patched by an older version: run `Run-Patch.bat` from the current
@@ -133,9 +148,9 @@ then, for stat ranges with PlugY, roll back to Season 13.
 Another version of this script patched a PD2 build this one doesn't know. Undo it with
 `Restore-Original.bat`.
 
-**`ProjectDiablo.dll isn't patched - nothing to restore`** (from `Restore-Original.bat`)
-Normal after a PD2 update: the update already put an unpatched DLL in place. Nothing
-was changed.
+**`not patched - nothing to restore`** (from `Restore-Original.bat`)
+Normal after a PD2 update: the update already put unpatched DLLs in place. Nothing
+was changed. (Older versions said `ProjectDiablo.dll isn't patched - nothing to restore`.)
 
 **`FAILED: ProjectDiablo.dll.stock-backup is from a different PD2 version`**
 The backup was made on another season or build (e.g. Season 13, and the game is now
@@ -151,7 +166,8 @@ nothing is changed.
 
 - **Tooltips draw twice on Season 13.** You'll see a faint second copy behind the
   augmented tooltip, most noticeable on rings. Cosmetic — everything is readable and
-  correct. On Season 14 the patch hides D2's own copy, so you only see PD2's.
+  correct. On Season 14 the patch hides D2's own copy (from 9.0.0 the mouse and the
+  hovered item, so it's hidden with D2GL HD Text on too), so you only see PD2's.
 - **Occasional hang on the loading screen.** If it happens, end `Game.exe` in Task
   Manager and relaunch. Save often.
 - **Stash page names overlap.** PlugY's red `Shared Page N` is printed where PD2 has

@@ -1,5 +1,5 @@
 <#
-    Patch-PD2-PlugY.ps1   v8.0.0   (version-independent)
+    Patch-PD2-PlugY.ps1   v9.0.0   (version-independent)
 
     Restores Project Diablo 2's augmented item descriptions (green [min - max]
     stat ranges, Max Sockets, Base Speed, upgrade recipe) when launching through
@@ -11,6 +11,13 @@
     with PlugY), so gems, runes, ... can be put in. Under PlugY it's saved in
     Save\shared.stash, apart from PD2's own pd2_shared.stash. PD2's own stash
     page tabs (P, I-IX) are hidden under PlugY; its page buttons are there.
+
+    Also patches D2Common.dll's player-data size (16Ch -> 1ACh) so PlugY's
+    per-player stash data sits past the fields PD2 uses: without it PD2's
+    counter was PlugY's page count, and PlugY's stash page number started at 6
+    instead of 1 with the patch active. And on Season 14 it hides D2's hovered
+    item as well as the mouse from D2's own panel draw, so with D2GL's HD Text
+    (-3dfx) only PD2's tooltip is drawn - no second plain tooltip behind it.
 
     Nothing is hardcoded to a particular ProjectDiablo.dll build. Every address is
     located by byte signature at run time, so this keeps working across PD2 updates.
@@ -35,7 +42,7 @@ param([string]$Path, [switch]$Restore, [switch]$NoPause)
 
 $ErrorActionPreference = "Stop"
 
-$VERSION = "8.0.0"   # bump on every change - see CHANGELOG.md
+$VERSION = "9.0.0"   # bump on every change - see CHANGELOG.md
 
 # Keep the window open at the end so the result can actually be read.
 # (Right-click > "Run with PowerShell" otherwise closes it instantly.)
@@ -70,7 +77,9 @@ $Path = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\')
 
 $dll    = Join-Path $Path "ProjectDiablo.dll"
 $d2c    = Join-Path $Path "D2Client.dll"
+$d2com  = Join-Path $Path "D2Common.dll"
 $backup = Join-Path $Path "ProjectDiablo.dll.stock-backup"
+$backupCommon = Join-Path $Path "D2Common.dll.stock-backup"
 
 Write-Host ""
 Write-Host "PD2 + PlugY stat-ranges patch  v$VERSION" -ForegroundColor Cyan
@@ -100,6 +109,7 @@ function Test-Writable {
         [IO.File]::WriteAllBytes($probe, [byte[]]@())
         Remove-Item -LiteralPath $probe -Force
         [IO.File]::Open($dll, 'Open', 'ReadWrite', 'Read').Close()
+        if (Test-Path $d2com) { [IO.File]::Open($d2com, 'Open', 'ReadWrite', 'Read').Close() }
         return $true
     } catch [UnauthorizedAccessException] { return $false }
 }
@@ -176,6 +186,51 @@ function FindSig([byte[]]$a, [int[]]$sig, [int]$from = 0) {
         $i = [Array]::IndexOf($a, $av, $i + 1)
     }
     return -1
+}
+# All matches of a signature inside a section (up to the section's mapped size).
+function Get-TextHits([byte[]]$a, $sec, [int[]]$sig) {
+    $end = $sec.RawPtr + [Math]::Min($sec.VSize, $sec.RawSize)
+    $hits = @(); $at = FindSig $a $sig $sec.RawPtr
+    while ($at -ge 0 -and $at -lt $end) {
+        if ($at + $sig.Count -le $end) { $hits += $at }
+        $at = FindSig $a $sig ($at + 1)
+    }
+    $hits
+}
+
+# D2Common.dll 1.13c (the same file in every install): D2InitPlayerData
+# allocates the player data and zeroes it:
+#   mov edx,16Ch / call D2AllocMem ... mov ecx,5Bh / rep stosd
+# PlugY 14.03 reads that 16Ch immediate (D2InitPlayerData+49h) to place its
+# PYPlayerData (1Ch bytes) at playerData+16Ch. PD2 also uses playerData+16Ch,
+# +170h and +174h (tick threshold, flag, counter), so with PlugY the fields
+# overlap: PD2's counter is PlugY's nbSelfPages, and the stash page number
+# grows (page 6 instead of 1) as PlugY creates extra stashes.
+# This changes the allocation and zeroing to 1ACh bytes (6Bh dwords), moving
+# PlugY's data to playerData+1ACh, past PD2's fields (+16Ch..+177h). PlugY adds
+# its 1Ch bytes to the size (total 1C8h, the same Fog memory class as 188h).
+$COMMON_SIG = @(0xBA, 0x6C,0x01,0x00,0x00, 0xE8,-1,-1,-1,-1, 0x8B,0xF8,0x89,0x7E,0x14,0x33,0xC0, 0xB9, 0x5B,0x00,0x00,0x00, 0xF3,0xAB)
+$COMMON_PATCHED = @(0xBA, 0xAC,0x01,0x00,0x00, 0xE8,-1,-1,-1,-1, 0x8B,0xF8,0x89,0x7E,0x14,0x33,0xC0, 0xB9, 0x6B,0x00,0x00,0x00, 0xF3,0xAB)
+function Find-D2Common([byte[]]$a, [string]$label, [switch]$Soft) {
+    $pe = Get-PE $a $label
+    $sec = $pe.Sections | Where-Object { $_.Name -eq ".text" } | Select-Object -First 1
+    if (-not $sec) { if ($Soft) { return $null }; Fail "$label has no .text section." }
+    $s = @(Get-TextHits $a $sec ([int[]]$COMMON_SIG))
+    $p = @(Get-TextHits $a $sec ([int[]]$COMMON_PATCHED))
+    if (($s.Count + $p.Count) -ne 1) {
+        if ($Soft) { return $null }
+        Fail ("signature 11 (D2Common's player-data size 16Ch / 5Bh) not found cleanly in $label -`n" +
+              "          it isn't the 1.13c D2Common.dll PlugY expects.")
+    }
+    $off = if ($s.Count -eq 1) { $s[0] } else { $p[0] }
+    [PSCustomObject]@{ Off = $off; Alloc = $off + 1; Clear = $off + 18; Patched = ($p.Count -eq 1) }
+}
+# a stock copy of a patched D2Common.dll image (for its backup)
+function Get-CommonStock([byte[]]$a, $ct) {
+    $s = [byte[]]$a.Clone()
+    [Array]::Copy([byte[]](0x6C,0x01,0x00,0x00), 0, $s, $ct.Alloc, 4)
+    [Array]::Copy([byte[]](0x5B,0x00,0x00,0x00), 0, $s, $ct.Clear, 4)
+    $s
 }
 
 # Locates everything that gets patched in a ProjectDiablo.dll image.
@@ -264,6 +319,22 @@ function Test-HidesMouse([byte[]]$a, $pe, [int64]$va) {
         $o += $len
     }
     $a[$o] -eq 0xFF -and $a[$o + 1] -eq 0xB6
+}
+# Does the code also hide D2's hovered inventory item from D2's own panel draw?
+# While that draw runs it pushes/zeroes/pops D2Client's selected_item
+# (D2Client+0x11BC38); those three instructions appear once each in .text.
+# (Added with the D2GL HD-text tooltip fix; older patches don't have them.)
+function Test-HidesItem([byte[]]$a, $pe) {
+    $sec = $pe.Sections | Where-Object { $_.Name -eq ".text" } | Select-Object -First 1
+    if (-not $sec) { return $false }
+    $sel = [BitConverter]::GetBytes([int32]0x11BC38)
+    foreach ($sig in @(
+            [int[]](@(0xFF,0xB6) + $sel),
+            [int[]](@(0x8F,0x86) + $sel),
+            [int[]](@(0xC7,0x86) + $sel + @(0,0,0,0)))) {
+        if (@(Get-TextHits $a $sec $sig).Count -ne 1) { return $false }
+    }
+    $true
 }
 # Season 14: D2Client's stash mouse-down handler calls a hit test here, right before
 # the call PlugY takes over to check its stash page buttons. This version hooks it, in
@@ -475,28 +546,56 @@ function Test-HookSet([byte[]]$a, $tt) {
 # ------------------------------------------------------------- restore ----
 
 if ($Restore) {
-    if (-not (Test-Path $backup)) { Fail "no backup found at ProjectDiablo.dll.stock-backup" }
+    $did = $false
     # Only put the backup back over a patched copy of the same DLL. After a PD2 update
     # the backup is the previous version's DLL, and copying it in would break the game.
     $cur = [System.IO.File]::ReadAllBytes($dll)
     $ct  = Find-Targets $cur "ProjectDiablo.dll" (Get-PE $cur "ProjectDiablo.dll") -Soft
-    if (-not $ct -or -not $ct.Patched) {
-        Ok "ProjectDiablo.dll isn't patched - nothing to restore."
-        Info "(A PD2 update replaces it with an unpatched one, so this is normal after an update.)"
-        Stop-Here 0
+    if ($ct -and $ct.Patched) {
+        if (-not (Test-Path $backup)) { Fail "no backup found at ProjectDiablo.dll.stock-backup" }
+        $old = [System.IO.File]::ReadAllBytes($backup)
+        $ot  = Find-Targets $old "ProjectDiablo.dll.stock-backup" (Get-PE $old "ProjectDiablo.dll.stock-backup") -Soft
+        if (-not $ot -or $ot.Patched -or $old.Length -ne $cur.Length -or $ot.Gate -ne $ct.Gate -or $ot.TableOff -ne $ct.TableOff) {
+            Fail ("ProjectDiablo.dll.stock-backup is from a different PD2 version than ProjectDiablo.dll,`n" +
+                  "          so putting it back would break the game. Get the original DLL back with the`n" +
+                  "          PD2 launcher instead (on the Season 13 rollback: extract the S13 zip again).")
+        }
+        Copy-Item $backup $dll -Force
+        Ok "restored the original ProjectDiablo.dll"
+        $did = $true
     }
-    $old = [System.IO.File]::ReadAllBytes($backup)
-    $ot  = Find-Targets $old "ProjectDiablo.dll.stock-backup" (Get-PE $old "ProjectDiablo.dll.stock-backup") -Soft
-    if (-not $ot -or $ot.Patched -or $old.Length -ne $cur.Length -or $ot.Gate -ne $ct.Gate -or $ot.TableOff -ne $ct.TableOff) {
-        Fail ("ProjectDiablo.dll.stock-backup is from a different PD2 version than ProjectDiablo.dll,`n" +
-              "          so putting it back would break the game. Get the original DLL back with the`n" +
-              "          PD2 launcher instead (on the Season 13 rollback: extract the S13 zip again).")
+    if (Test-Path $d2com) {
+        $cc = [System.IO.File]::ReadAllBytes($d2com)
+        $cct = Find-D2Common $cc "D2Common.dll" -Soft
+        if ($cct -and $cct.Patched) {
+            $restored = $false
+            if (Test-Path $backupCommon) {
+                $cb = [System.IO.File]::ReadAllBytes($backupCommon)
+                $cbt = if ($cb.Length -eq $cc.Length) { Find-D2Common $cb "D2Common.dll.stock-backup" -Soft } else { $null }
+                if ($cbt -and -not $cbt.Patched -and $cbt.Off -eq $cct.Off) {
+                    Copy-Item $backupCommon $d2com -Force
+                    $restored = $true
+                }
+            }
+            if (-not $restored) {
+                # No usable backup: put the two stock values back at the matched site.
+                [System.IO.File]::WriteAllBytes($d2com, (Get-CommonStock $cc $cct))
+            }
+            $vc = [System.IO.File]::ReadAllBytes($d2com)
+            $vct = Find-D2Common $vc "D2Common.dll" -Soft
+            if (-not $vct -or $vct.Patched) { Fail "D2Common.dll didn't restore as expected." }
+            Ok "restored the original D2Common.dll"
+            $did = $true
+        }
     }
-    Copy-Item $backup $dll -Force
-    Ok "restored the original ProjectDiablo.dll"
+    if (-not $did) {
+        Ok "not patched - nothing to restore."
+        Info "(A PD2 update replaces ProjectDiablo.dll with an unpatched one, so this is normal after an update.)"
+    }
     Stop-Here 0
 }
 if (-not (Test-Path $d2c)) { Fail "D2Client.dll not found - needed to locate the panel-draw function." }
+if (-not (Test-Path $d2com)) { Fail "D2Common.dll not found - PlugY needs it and the patch changes its player-data size." }
 
 # --------------------------------------------------------- ProjectDiablo ----
 
@@ -510,6 +609,10 @@ Info "this takes a few seconds"
 
 $t = Find-Targets $b "ProjectDiablo.dll" $pe
 Ok ("-plugy gate       0x{0:X6}" -f $t.Gate)
+$dm = [System.IO.File]::ReadAllBytes($d2com)
+$dt = Find-D2Common $dm "D2Common.dll"
+Ok ("D2Common target   file 0x{0:X}  player data {1}, PlugY at +{2:X}" -f $dt.Alloc,
+    $(if ($dt.Patched) { "1ACh" } else { "16Ch" }), $(if ($dt.Patched) { 0x1AC } else { 0x16C }))
 
 # Checked before "already patched", so a patch on a build this doesn't know is never
 # reported as fine.
@@ -544,11 +647,13 @@ if ($t.Patched) {
     # gates, 5.0.0 no handler switches, the first 6.0.0 test build left PD2's material
     # storage off - upgrade those.
     $s14 = Get-Season14 $b $t
-    if ($isV3 -and $t.PanelIndex -eq (Get-Keep $b $t) -and (Test-HidesMouse $b $pe $t.Handler) -eq $s14 -and
+    $pd2Current = $isV3 -and $t.PanelIndex -eq (Get-Keep $b $t) -and (Test-HidesMouse $b $pe $t.Handler) -eq $s14 -and
+        (Test-HidesItem $b $pe) -eq $s14 -and
         (Test-Gate $b $t 1 $CLICK_CALL) -eq $s14 -and (Test-Gate $b $t 2 $DRAW_CALL) -eq $s14 -and
         (Test-Handlers $b $t) -eq $s14 -and (Test-Materials $b $pe $t) -eq $s14 -and
         (Test-StashRestore $b $pe) -eq $s14 -and
-        [bool]((Find-TabsDraw $b $pe) | Where-Object { $_.Patched }) -eq $s14) {
+        [bool]((Find-TabsDraw $b $pe) | Where-Object { $_.Patched }) -eq $s14
+    if ($pd2Current -and $dt.Patched) {
         Write-Host ""
         Write-Host "  ============================================" -ForegroundColor Green
         Write-Host "   ALREADY PATCHED - nothing to do" -ForegroundColor Green
@@ -560,10 +665,17 @@ if ($t.Patched) {
         Stop-Here 0
     }
 
-    # Patched by an older version of this script. Upgrade starting from the
-    # original DLL, which the older version saved as the backup.
-    Write-Host ""
-    Write-Host "  This DLL was patched by an older version of this script - upgrading." -ForegroundColor Yellow
+    if ($pd2Current) {
+        # Same version's bytes in ProjectDiablo.dll, but D2Common.dll isn't patched yet
+        # (for example only D2Common.dll was put back). Re-emit from the backup.
+        Write-Host ""
+        Write-Host "  ProjectDiablo.dll is current; D2Common.dll isn't patched yet - finishing it." -ForegroundColor Yellow
+    } else {
+        # Patched by an older version of this script. Upgrade starting from the
+        # original DLL, which the older version saved as the backup.
+        Write-Host ""
+        Write-Host "  This DLL was patched by an older version of this script - upgrading." -ForegroundColor Yellow
+    }
     if (-not (Test-Path $backup)) {
         Fail ("no ProjectDiablo.dll.stock-backup to upgrade from.`n" +
               "          Get the original DLL back (PD2 launcher > verify/repair files), then run this again.")
@@ -614,8 +726,10 @@ $uiStashRva = ([int64](U32 $dc ($ui + 39)) - $dpe.ImageBase) + $UI_STASH * 4
 Ok ("stash-open flag   D2Client+0x{0:X}" -f $uiStashRva)
 
 # 7. Season 14 only: D2's mouse position, read by the panel draw right at its start
-#    (mov eax,[MouseX] / mov ecx,[MouseY]). Hidden from that draw so it doesn't print
-#    D2's plain tooltip next to PD2's - on Season 14 the two no longer line up.
+#    (mov eax,[MouseX] / mov ecx,[MouseY]), and D2Client's hovered item
+#    (selected_item, D2Client+0x11BC38). Hidden from that draw so it doesn't print
+#    D2's plain tooltip next to PD2's - on Season 14 the two no longer line up, and
+#    with D2GL's HD Text (-3dfx) D2's plain tooltip was drawn behind PD2's too.
 $hideMouse = Get-Season14 $b $t
 if ($hideMouse) {
     $mo = RvaToOff $dpe ($panelRva + 0xF)
@@ -624,6 +738,7 @@ if ($hideMouse) {
     }
     $mouseX = [int64](U32 $dc ($mo + 1)) - $dpe.ImageBase
     $mouseY = [int64](U32 $dc ($mo + 7)) - $dpe.ImageBase
+    $selItem = [int64]0x11BC38
     Ok ("mouse position    D2Client+0x{0:X} / +0x{1:X}" -f $mouseX, $mouseY)
 }
 
@@ -750,8 +865,9 @@ if ($gateStash) {
 #   2. PD2's renderer                -> BH stat-range augmentation, PD2's frame
 #   3. if the stash is open: PlugY's stash-button routine again, so the buttons
 #      land on top of PD2's frame
-# On Season 14, step 1 runs with D2's mouse position moved off-screen (and put back
-# right after), so D2 draws no tooltip of its own; PD2's renderer draws the real one.
+# On Season 14, step 1 runs with D2's mouse position moved off-screen and D2's
+# hovered item cleared (both put back right after), so D2 draws no tooltip of its
+# own; PD2's renderer draws the real one.
 # Step 3 also needs PD2's Stash category, and a second routine (the click gate) takes
 # the hit-test call before PlugY's button check in D2's stash mouse-down handler: on
 # the other categories it makes that call itself and carries on after PlugY's check,
@@ -775,8 +891,10 @@ if ($hideMouse) {
     $prog += @(
         @{ B = @(0xFF,0xB6) + (LE $mouseX) }                            # push dword [esi + MouseX]
         @{ B = @(0xFF,0xB6) + (LE $mouseY) }                            # push dword [esi + MouseY]
+        @{ B = @(0xFF,0xB6) + (LE $selItem) }                           # push dword [esi + selected item]
         @{ B = @(0xC7,0x86) + (LE $mouseX) + (LE 0x7FFF) }              # mov dword [esi + MouseX], 7FFFh
         @{ B = @(0xC7,0x86) + (LE $mouseY) + (LE 0x7FFF) }              # mov dword [esi + MouseY], 7FFFh
+        @{ B = @(0xC7,0x86) + (LE $selItem) + (LE 0) }                  # mov dword [esi + selected item], 0
     )
 }
 $prog += @(
@@ -785,6 +903,7 @@ $prog += @(
 )
 if ($hideMouse) {
     $prog += @(
+        @{ B = @(0x8F,0x86) + (LE $selItem) }                           # pop dword [esi + selected item]
         @{ B = @(0x8F,0x86) + (LE $mouseY) }                            # pop dword [esi + MouseY]
         @{ B = @(0x8F,0x86) + (LE $mouseX) }                            # pop dword [esi + MouseX]
     )
@@ -1022,6 +1141,28 @@ Write-Host "Patching..." -ForegroundColor Cyan
 if ($upgrading) { Info "keeping existing ProjectDiablo.dll.stock-backup (it's the original)" }
 else { Copy-Item $dll $backup -Force; Ok "backed up original -> ProjectDiablo.dll.stock-backup" }
 
+# D2Common.dll: back up the original before changing it (never overwrite a valid backup)
+$dmBefore = [byte[]]$dm.Clone()
+$cbGood = $false
+if (Test-Path $backupCommon) {
+    $cb = [System.IO.File]::ReadAllBytes($backupCommon)
+    $cbt = if ($cb.Length -eq $dm.Length) { Find-D2Common $cb "D2Common.dll.stock-backup" -Soft } else { $null }
+    $cbGood = [bool]($cbt -and -not $cbt.Patched -and $cbt.Off -eq $dt.Off)
+}
+$commonChanged = -not $dt.Patched
+if (-not $cbGood) {
+    if ($dt.Patched) { [System.IO.File]::WriteAllBytes($backupCommon, (Get-CommonStock $dm $dt)) }
+    else { Copy-Item $d2com $backupCommon -Force }
+    Ok "backed up original -> D2Common.dll.stock-backup"
+} elseif ($commonChanged) {
+    Info "keeping existing D2Common.dll.stock-backup (it's the original)"
+}
+if ($commonChanged) {
+    [Array]::Copy((LE 0x1AC), 0, $dm, $dt.Alloc, 4)
+    [Array]::Copy((LE 0x6B), 0, $dm, $dt.Clear, 4)
+    Ok "D2Common player data 16Ch -> 1ACh, zeroed 5Bh -> 6Bh dwords (PlugY's stash data moves to +1ACh)"
+}
+
 Emit $t.Jne ([byte[]](0x90, 0x90))
 Ok "gate jne -> nop nop (hook table now installs under -plugy)"
 # the panel hook record {module, offset, handler, relative, size} with our code as
@@ -1077,7 +1218,13 @@ Emit $endSlot ([BitConverter]::GetBytes([uint32]0x1B))
 if ($keep -eq $S13_PANEL) { Ok ("hook table ends after entry {0} - the {1} hooks tested on Season 13" -f $keep, ($keep + 1)) }
 else { Ok ("hook table ends after entry {0} - Season 13's hooks minus the call PlugY hooks (0x4437C), then the stash gates and switches" -f (($endSlot - $t.TableOff) / 20 - 1)) }
 
-[System.IO.File]::WriteAllBytes($dll, $b)
+try {
+    if ($commonChanged) { [System.IO.File]::WriteAllBytes($d2com, $dm) }
+    [System.IO.File]::WriteAllBytes($dll, $b)
+} catch {
+    if ($commonChanged) { try { [System.IO.File]::WriteAllBytes($d2com, $dmBefore) } catch {} }
+    Fail "writing the patched files failed: $($_.Exception.Message) - original files restored."
+}
 
 # ----------------------------------------------------------- verify on disk ----
 
@@ -1093,9 +1240,16 @@ for ($k = 0; $k -lt $prog.Count; $k++) {
 }
 foreach ($l in $links) { if ((DiskRel $l.Off 5) -ne (VaOf $l.To)) { $bad++ } }
 if ($gateStash -and (DiskRel $wrapCall 5) -ne (VaOf $labels["stashrestore"])) { $bad++ }
+if ($commonChanged) {
+    $dv = [System.IO.File]::ReadAllBytes($d2com)
+    $dvt = Find-D2Common $dv "D2Common.dll" -Soft
+    if (-not $dvt -or -not $dvt.Patched -or $dvt.Off -ne $dt.Off -or
+        (U32 $dv $dt.Alloc) -ne 0x1AC -or (U32 $dv $dt.Clear) -ne 0x6B) { $bad++ }
+}
 if ($bad -gt 0) {
     if (Test-Path $backup) { Copy-Item $backup $dll -Force }
-    Fail "verification failed after writing ($bad problems) - original restored."
+    if ($commonChanged) { [System.IO.File]::WriteAllBytes($d2com, $dmBefore) }
+    Fail "verification failed after writing ($bad problems) - originals restored."
 }
 
 Write-Host ""

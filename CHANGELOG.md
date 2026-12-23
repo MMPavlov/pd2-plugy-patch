@@ -6,6 +6,63 @@ If you're helping someone, ask which version they have first.
 Versioning: **MAJOR** changes what gets written into the DLL, **MINOR** adds
 features or usability changes, **PATCH** is fixes only.
 
+## 9.0.0 — 2026-12-23
+
+Fixes two remaining problems with the patch active: D2GL's **HD Text** (`-3dfx`)
+made D2 draw a second plain item tooltip behind PD2's augmented one, and PlugY's
+stash page number started at **6 instead of 1** (with extra PlugY pages created).
+
+### Fixed
+- **Second plain tooltip with D2GL HD Text.** On Season 14 the injected panel code
+  already hid D2's mouse position (`MouseX`/`MouseY` = 7FFFh) from D2's own panel
+  draw (`D2Client+0x99440`), so D2 would not print its plain tooltip next to PD2's.
+  With D2GL's HD Text on, D2's tooltip still appeared behind PD2's. The code now also
+  pushes, clears and restores D2Client's hovered item (`selected_item`,
+  `D2Client+0x11BC38`) around that draw, so D2 builds no tooltip of its own; PD2's
+  renderer draws the single augmented (HD) tooltip. `Test-HidesItem` checks the
+  three new instructions so DLLs patched by 8.0.0 or older are detected as older
+  and upgraded from `ProjectDiablo.dll.stock-backup`.
+- **PlugY stash page number starting at 6 instead of 1.** PlugY 14.03 reads
+  D2Common's `16Ch` player-data size immediate (`D2InitPlayerData+0x49`) and puts
+  its `PYPlayerData` (1Ch bytes) at `playerData+16Ch`; PD2 also uses
+  `playerData+16Ch`, `+170h` and `+174h` (tick threshold, flag, counter), so PD2's
+  counter was PlugY's `nbSelfPages` and PlugY created extra pages. The patch now
+  also edits `D2Common.dll`: `mov edx,16Ch` → `1ACh` and `mov ecx,5Bh` (the zeroed
+  dwords) → `6Bh`, moving PlugY's data to `playerData+1ACh` past PD2's fields.
+  PlugY's wrapper adds its 1Ch bytes (total `1C8h`, same Fog memory class as
+  `188h`). Found by signature (`BA 6C 01 00 00 E8 … 8B F8 89 7E 14 33 C0 B9 5B 00
+  00 00 F3 AB`; patched `AC`/`6B`), not a hardcoded offset. `D2Common.dll` is
+  backed up as `D2Common.dll.stock-backup`; `-Restore` restores both DLLs (and
+  reverts the two D2Common constants if its backup is missing). Mixed states are
+  handled: a current `ProjectDiablo.dll` with stock `D2Common.dll` gets only the
+  D2Common part, and vice versa.
+
+### Changed
+- **Major bump: bytes written change.** Season 14 `ProjectDiablo.dll` code is now
+  565 bytes in 73 caves (was 543 in 70); Season 13 output is unchanged (57 bytes in
+  8 caves, byte-identical). `D2Common.dll` is now modified as well (8 bytes at the
+  signature-matched site). Existing 8.0.0/7.0.1 DLLs are upgraded from
+  `ProjectDiablo.dll.stock-backup`; restore refuses a cross-build ProjectDiablo
+  backup as before. Launcher (`6.2.0`) and `PD2-Diag` are unchanged.
+
+### Checked
+- `dist\test-patcher.ps1` green on Season 14 `6C30A1DC` (E: stock backup), Season 14
+  2026-11-23 `E7EEC256` (D: stock backup), and Season 13 `538A77B7`: fresh patch
+  (both DLLs changed), re-run `ALREADY PATCHED` unchanged, restore identical for
+  both DLLs, upgrade from v2.2.0 and v8.0.0 identical to fresh, backup kept.
+- Extra offline states: current PD2 + stock D2Common (`finishing it`) → patches
+  D2Common only, PD2 unchanged; patched D2Common + stock PD2 → patches PD2, D2Common
+  unchanged; restore with `D2Common.dll.stock-backup` deleted → both restored
+  identical; corrupted D2Common signature → fails before writing anything.
+- In game on E: (Season 14 `6C30A1DC`, TestBarb, D2GL `-3dfx` with `hd_text: true`):
+  stash page shows `Shared Page 1`, next/prev steps `2 → 3 → 4 → 3`; hovering the
+  Horadric Cube and stash items shows one HD PD2 tooltip (no second plain tooltip);
+  TestBarb loaded and saved repeatedly with the patched D2Common.
+- Not tested live: Season 13 game; D: 2026-11-23 build live (its install fails to
+  load characters even with stock DLLs, and its `pd2data.mpq` differs from E:'s);
+  the full page-2 → category → Save & Exit → new game item check was not re-run this
+  time (the stash-restore gate is unchanged from 8.0.0).
+
 ## 8.0.0 — 2026-12-21
 
 Fixes a **Save & Quit crash introduced by 7.0.1** on Season 14. 7.0.1's

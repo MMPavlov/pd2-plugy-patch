@@ -21,7 +21,7 @@ For a game that already has PD2 (either season) and PlugY:
 
 1. **Close Diablo II.** Back up `Diablo II\Save` the first time.
 2. Copy these files into your ProjectD2 folder — the one with `ProjectDiablo.dll`,
-   `D2Client.dll` and `PlugY.exe` in it.
+   `D2Client.dll`, `D2Common.dll` and `PlugY.exe` in it.
 3. Double-click **`Run-Patch.bat`**. If the game is under `Program Files`, Windows asks
    for permission — click **Yes**. Read the window; you want:
 
@@ -68,6 +68,8 @@ run `Run-Patch.bat` and `Run-SPPlus-Patch.bat` —
 | box titled *PlugY*, `EXCEPTION_ACCESS_VIOLATION` | run `PD2-Diag.bat` and send the report; the patch isn't involved |
 | `ALREADY PATCHED` but still no ranges | launch with `Launch-PD2-PlugY.bat`, and `Param=` needs `-plugy` |
 | every stash page button goes to the next page | patch older than 4.0.0 — run the current `Run-Patch.bat` |
+| PlugY stash page number starts at 6 instead of 1 | patch older than 9.0.0 — run the current `Run-Patch.bat` |
+| a second plain tooltip behind PD2's with D2GL HD Text (`-3dfx`) | patch older than 9.0.0 — run the current `Run-Patch.bat` |
 | `FAILED: signature ... not found` / *isn't supported yet* | PD2 changed; nothing was written, wait for a patch update |
 | `>>> DIABLO II IS RUNNING <<<` | close `Game.exe` and run it again; nothing was changed |
 
@@ -79,7 +81,9 @@ Every other message, and the three known cosmetic quirks:
 Double-click **`Restore-Original.bat`**. It copies `ProjectDiablo.dll.stock-backup`
 (made automatically when patching) back over `ProjectDiablo.dll`, after checking that
 the DLL is patched and the backup is from the same PD2 build — so it never puts an old
-season's DLL into an updated game.
+season's DLL into an updated game. It also restores `D2Common.dll` from
+`D2Common.dll.stock-backup` (and reverts its two changed constants if that backup is
+missing).
 
 ## What's in the folder
 
